@@ -6,12 +6,17 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,9 +33,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -86,10 +93,35 @@ fun villainEmoji(level: Int) = when (villainType(level)) {
 }
 
 // =====================================================================
+//  TOKO: KOSTUM & POWER-UP
+// =====================================================================
+
+class Costume(
+    val name: String, val price: Int,
+    val suit: Color, val cape: Color, val mask: Color, val boot: Color
+)
+
+val costumes = listOf(
+    Costume("Klasik", 0, Color(0xFF1565C0), Color(0xFFD32F2F), Color(0xFFD32F2F), Color(0xFFC62828)),
+    Costume("Petir Hijau", 60, Color(0xFF2E7D32), Color(0xFFFFD600), Color(0xFFFFD600), Color(0xFFFFD600)),
+    Costume("Ninja Malam", 120, Color(0xFF212121), Color(0xFF424242), Color(0xFFE53935), Color(0xFF000000)),
+    Costume("Pink Kilat", 150, Color(0xFFEC407A), Color(0xFF7E57C2), Color(0xFFFFFFFF), Color(0xFF7E57C2)),
+    Costume("Raja Emas", 300, Color(0xFFFFB300), Color(0xFFFFFFFF), Color(0xFF6D4C41), Color(0xFF6D4C41))
+)
+
+class PowerUp(val key: String, val emoji: String, val name: String, val desc: String, val price: Int)
+
+val powerUps = listOf(
+    PowerUp("magnet", "🧲", "Magnet Koin", "Koin di semua jalur ketarik", 30),
+    PowerUp("shield", "🛡️", "Perisai", "Nyawa +1 (jadi 4)", 40),
+    PowerUp("double", "🍀", "Koin x2", "Tiap koin dihitung 2", 35)
+)
+
+// =====================================================================
 //  LOGIKA GAME
 // =====================================================================
 
-enum class Screen { MENU, PLAYING, PAUSED, WIN, LOSE }
+enum class Screen { MENU, MAP, SHOP, PLAYING, PAUSED, WIN, LOSE }
 
 // BARRIER = palang rendah (lompat), HIGH = palang atas (nunduk),
 // BLOCK = mobil (harus pindah jalur), COIN = koin
@@ -100,7 +132,14 @@ class Ob(val type: ObType, val lane: Int, val pos: Float) {
     val color = Random.nextInt(4)
 }
 
-class Game(val level: Int) {
+class Game(
+    val level: Int,
+    var costume: Int = 0,
+    val magnet: Boolean = false,
+    val shield: Boolean = false,
+    val doubleCoins: Boolean = false,
+    val demo: Boolean = false               // true = cuma animasi di belakang menu
+) {
     val goal = 400f + level * 150f          // jarak sampai penjahat ketangkep (meter)
     private val baseSpeed = 13f + level * 1.2f
 
@@ -110,7 +149,8 @@ class Game(val level: Int) {
     var jumpY = 0f
     private var jumpV = 0f
     var slideT = 0f
-    var lives = 3
+    val maxLives = if (shield) 4 else 3
+    var lives = maxLives
     var invT = 0f                           // kebal sebentar abis nabrak
     var coins = 0
     var time = 0f
@@ -140,6 +180,12 @@ class Game(val level: Int) {
         return true
     }
 
+    // Lari santai di belakang menu (muter terus tiap 600 m biar mulus)
+    fun idle(dt: Float) {
+        time += dt
+        dist = (dist + 9f * dt) % 600f
+    }
+
     fun update(dt: Float) {
         time += dt
         val speed = baseSpeed + progress * 4f
@@ -164,11 +210,13 @@ class Game(val level: Int) {
             if (o.taken) continue
             val z = o.pos - dist
             if (z < -0.6f || z > 0.6f) continue
-            if (abs(laneX - o.lane) > 0.45f) continue
+            // Magnet: koin di jalur mana aja ketarik
+            val reach = if (magnet && o.type == ObType.COIN) 2.5f else 0.45f
+            if (abs(laneX - o.lane) > reach) continue
             when (o.type) {
                 ObType.COIN -> {
                     o.taken = true
-                    coins++
+                    coins += if (doubleCoins) 2 else 1
                     events.add("coin")
                 }
                 ObType.BARRIER -> if (!airborne) hit(o)
@@ -438,7 +486,7 @@ fun DrawScope.drawWorld(g: Game, v: View) {
 
     // Garis finish
     val gz = g.goal - g.dist
-    if (gz > -5f && gz < 120f) {
+    if (!g.demo && gz > -5f && gz < 120f) {
         for (i in 0 until 8) {
             val l0 = -1.6f + i * 0.4f
             val c = if (i % 2 == 0) Color.White else Color.Black
@@ -464,7 +512,8 @@ fun DrawScope.drawWorld(g: Game, v: View) {
         if (z < -4f) continue
         val s = v.sc(z)
         for (side in listOf(-1, 1)) {
-            val r = Random(k * 31 + side * 7 + 1000)
+            val kk = ((k % 50) + 50) % 50
+            val r = Random(kk * 31 + side * 7 + 1000)
             val bh = v.laneW * (1.4f + r.nextFloat() * 2.2f) * s
             val bw = v.laneW * 1.8f * s
             val inner = v.x(side * 1.8f, z)
@@ -482,7 +531,7 @@ fun DrawScope.drawWorld(g: Game, v: View) {
     }
 
     // Penjahat (makin dekat kalau progres makin tinggi)
-    val vz = 4f + (1f - g.progress) * 40f
+    val vz = if (g.demo) 26f else 4f + (1f - g.progress) * 40f
     val vLane = if (g.caught) 0f else sin(g.time * 0.8f) * 0.9f
 
     // Gambar objek dari jauh ke dekat
@@ -603,9 +652,10 @@ fun DrawScope.drawHero(g: Game, v: View) {
     val bottom = gy - g.jumpY * u * 0.45f
     val run = if (g.jumpY > 0f || g.sliding) 0f else sin(g.time * 20f)
 
-    val suit = Color(0xFF1565C0)
-    val cape = Color(0xFFD32F2F)
-    val boot = Color(0xFFC62828)
+    val look = costumes[g.costume.coerceIn(0, costumes.size - 1)]
+    val suit = look.suit
+    val cape = look.cape
+    val boot = look.boot
 
     val hip = bottom - u * 0.26f * hs
     val torsoTop = hip - u * 0.32f * hs
@@ -647,12 +697,36 @@ fun DrawScope.drawHero(g: Game, v: View) {
     val headY = torsoTop - u * 0.1f
     drawCircle(Color(0xFFFFCC80), radius = u * 0.11f, center = Offset(cx, headY))
     drawCircle(Color(0xFF3E2723), radius = u * 0.105f, center = Offset(cx, headY - u * 0.015f))
-    drawRect(Color(0xFFD32F2F), Offset(cx - u * 0.11f, headY - u * 0.01f), Size(u * 0.22f, u * 0.04f))
+    drawRect(look.mask, Offset(cx - u * 0.11f, headY - u * 0.01f), Size(u * 0.22f, u * 0.04f))
     // Ujung tali topeng berkibar
     drawLine(
-        Color(0xFFD32F2F), Offset(cx + u * 0.08f, headY + u * 0.01f),
+        look.mask, Offset(cx + u * 0.08f, headY + u * 0.01f),
         Offset(cx + u * 0.2f, headY + u * 0.03f + flap), strokeWidth = u * 0.03f, cap = StrokeCap.Round
     )
+}
+
+// Gambar kecil pahlawan (tampak depan) buat di toko
+fun DrawScope.drawHeroPreview(c: Costume) {
+    val w = size.width
+    val h = size.height
+    val cx = w / 2
+    val capePath = Path().apply {
+        moveTo(cx - w * 0.18f, h * 0.32f)
+        lineTo(cx + w * 0.18f, h * 0.32f)
+        lineTo(cx + w * 0.32f, h * 0.88f)
+        lineTo(cx - w * 0.32f, h * 0.88f)
+        close()
+    }
+    drawPath(capePath, c.cape)
+    drawRect(c.boot, Offset(cx - w * 0.15f, h * 0.7f), Size(w * 0.12f, h * 0.2f))
+    drawRect(c.boot, Offset(cx + w * 0.03f, h * 0.7f), Size(w * 0.12f, h * 0.2f))
+    drawRoundRect(c.suit, Offset(cx - w * 0.16f, h * 0.3f), Size(w * 0.32f, h * 0.44f), CornerRadius(w * 0.06f))
+    drawCircle(Color(0xFFFFD600), radius = w * 0.07f, center = Offset(cx, h * 0.45f))
+    drawCircle(Color(0xFFFFCC80), radius = w * 0.14f, center = Offset(cx, h * 0.18f))
+    drawRect(Color(0xFF3E2723), Offset(cx - w * 0.14f, h * 0.04f), Size(w * 0.28f, h * 0.07f))
+    drawRect(c.mask, Offset(cx - w * 0.14f, h * 0.15f), Size(w * 0.28f, h * 0.07f))
+    drawCircle(Color.White, radius = w * 0.03f, center = Offset(cx - w * 0.06f, h * 0.185f))
+    drawCircle(Color.White, radius = w * 0.03f, center = Offset(cx + w * 0.06f, h * 0.185f))
 }
 
 fun DrawScope.drawVillain(g: Game, v: View, lane: Float, z: Float) {
@@ -761,6 +835,7 @@ fun DrawScope.drawVillain(g: Game, v: View, lane: Float, z: Float) {
     }
 }
 
+
 // =====================================================================
 //  TAMPILAN & KONTROL
 // =====================================================================
@@ -782,26 +857,63 @@ fun HeroChaseApp() {
     var unlocked by remember { mutableIntStateOf(prefs.getInt("unlocked", 1)) }
     var totalCoins by remember { mutableIntStateOf(prefs.getInt("coins", 0)) }
     var muted by remember { mutableStateOf(prefs.getBoolean("muted", false)) }
-    var selLevel by remember { mutableIntStateOf(prefs.getInt("unlocked", 1)) }
-    var game by remember { mutableStateOf(Game(selLevel)) }
+    var costume by remember { mutableIntStateOf(prefs.getInt("costume", 0)) }
+    val owned = remember {
+        mutableStateListOf<Boolean>().apply {
+            costumes.indices.forEach { add(it == 0 || prefs.getBoolean("owned_$it", false)) }
+        }
+    }
+    val puCount = remember {
+        mutableStateMapOf<String, Int>().apply {
+            powerUps.forEach { put(it.key, prefs.getInt("pu_${it.key}", 0)) }
+        }
+    }
+    var game by remember { mutableStateOf(Game(1)) }
+    val demo = remember { Game(1, costume = prefs.getInt("costume", 0), demo = true) }
     var screen by remember { mutableStateOf(Screen.MENU) }
+    var lastStars by remember { mutableIntStateOf(0) }
     var tick by remember { mutableLongStateOf(0L) }
     val foreground by appInForeground
+    val inMenu = screen == Screen.MENU || screen == Screen.MAP || screen == Screen.SHOP
 
     fun sfx(name: String) {
         if (!muted) sound?.play(name)
     }
 
+    fun toggleMute() {
+        muted = !muted
+        prefs.edit().putBoolean("muted", muted).apply()
+    }
+
+    // Mulai level: power-up yang dipunya otomatis kepake 1
     fun start(level: Int) {
-        selLevel = level
-        game = Game(level)
+        val ed = prefs.edit()
+        val use = HashMap<String, Boolean>()
+        for (p in powerUps) {
+            val n = puCount[p.key] ?: 0
+            use[p.key] = n > 0
+            if (n > 0) {
+                puCount[p.key] = n - 1
+                ed.putInt("pu_${p.key}", n - 1)
+            }
+        }
+        ed.apply()
+        game = Game(
+            level, costume,
+            magnet = use["magnet"] == true,
+            shield = use["shield"] == true,
+            doubleCoins = use["double"] == true
+        )
         screen = Screen.PLAYING
     }
 
-    fun toMenu() {
-        selLevel = min(selLevel, unlocked)
-        game = Game(selLevel)
-        screen = Screen.MENU
+    // Tombol back HP
+    BackHandler(enabled = screen != Screen.MENU) {
+        screen = when (screen) {
+            Screen.PLAYING -> Screen.PAUSED
+            Screen.WIN, Screen.LOSE -> Screen.MAP
+            else -> Screen.MENU
+        }
     }
 
     // Otomatis pause kalau aplikasi ditinggal
@@ -816,12 +928,18 @@ fun HeroChaseApp() {
 
     // Game loop
     LaunchedEffect(screen) {
-        if (screen != Screen.PLAYING) return@LaunchedEffect
+        if (screen == Screen.PAUSED || screen == Screen.WIN || screen == Screen.LOSE) return@LaunchedEffect
         var last = withFrameNanos { it }
-        while (screen == Screen.PLAYING) {
+        while (true) {
             val now = withFrameNanos { it }
             val dt = ((now - last) / 1_000_000_000f).coerceAtMost(0.05f)
             last = now
+            if (screen != Screen.PLAYING) {
+                // Di menu: pahlawan lari santai di belakang
+                demo.idle(dt)
+                tick++
+                continue
+            }
             val g = game
             g.update(dt)
             for (e in g.events) {
@@ -831,9 +949,13 @@ fun HeroChaseApp() {
             g.events.clear()
             tick++
             if (g.caught) {
+                val st = g.lives.coerceIn(1, 3)
+                lastStars = st
                 unlocked = max(unlocked, g.level + 1)
                 totalCoins += g.coins
-                prefs.edit().putInt("unlocked", unlocked).putInt("coins", totalCoins).apply()
+                val ed = prefs.edit().putInt("unlocked", unlocked).putInt("coins", totalCoins)
+                if (st > prefs.getInt("stars_${g.level}", 0)) ed.putInt("stars_${g.level}", st)
+                ed.apply()
                 screen = Screen.WIN
                 break
             }
@@ -881,7 +1003,7 @@ fun HeroChaseApp() {
         Canvas(modifier = Modifier.fillMaxSize()) {
             @Suppress("UNUSED_VARIABLE")
             val frame = tick
-            drawWorld(game, View(size.width, size.height))
+            drawWorld(if (inMenu) demo else game, View(size.width, size.height))
         }
 
         // ===== HUD (info di atas) =====
@@ -901,7 +1023,10 @@ fun HeroChaseApp() {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Level ${g.level}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text("❤️".repeat(max(0, g.lives)) + "🖤".repeat(max(0, 3 - g.lives)), fontSize = 18.sp)
+                    Text(
+                        "❤️".repeat(max(0, g.lives)) + "🖤".repeat(max(0, g.maxLives - g.lives)),
+                        fontSize = 16.sp
+                    )
                     Text("🪙 ${g.coins}", color = Color(0xFFFFD54F), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     TextButton(onClick = { if (screen == Screen.PLAYING) screen = Screen.PAUSED }) {
                         Text("⏸", fontSize = 22.sp, color = Color.White)
@@ -921,8 +1046,13 @@ fun HeroChaseApp() {
                     )
                     Text(villainEmoji(g.level), fontSize = 18.sp)
                 }
+                val active = listOfNotNull(
+                    if (g.magnet) "🧲" else null,
+                    if (g.shield) "🛡️" else null,
+                    if (g.doubleCoins) "🍀" else null
+                ).joinToString(" ")
                 Text(
-                    "Kejar ${villainName(g.level)}: ${g.dist.toInt()} / ${g.goal.toInt()} m",
+                    "Kejar ${villainName(g.level)}: ${g.dist.toInt()} / ${g.goal.toInt()} m  $active",
                     color = Color.White,
                     fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -930,77 +1060,92 @@ fun HeroChaseApp() {
             }
         }
 
-        // ===== LAYAR MENU / PAUSE / MENANG / KALAH =====
+        // ===== LAYAR-LAYAR =====
         when (screen) {
-            Screen.MENU -> Panel {
-                Text("🦸 HERO CHASE", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD600))
+            Screen.MENU -> Panel(alignment = Alignment.TopCenter, dim = false) {
+                Text("🦸 HERO CHASE", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD600))
                 Text(
                     "Kejar penjahatnya sampai tertangkap!",
                     color = Color.White,
                     textAlign = TextAlign.Center
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = {
-                            if (selLevel > 1) {
-                                selLevel--
-                                game = Game(selLevel)
-                            }
-                        },
-                        enabled = selLevel > 1
-                    ) { Text("◀", fontSize = 26.sp) }
-                    Text(
-                        "Level $selLevel",
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
-                    TextButton(
-                        onClick = {
-                            if (selLevel < unlocked) {
-                                selLevel++
-                                game = Game(selLevel)
-                            }
-                        },
-                        enabled = selLevel < unlocked
-                    ) { Text("▶", fontSize = 26.sp) }
+                Text("🪙 $totalCoins koin", color = Color(0xFFFFD54F), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                BigButton("▶ MAIN LEVEL $unlocked") { start(unlocked) }
+                BigButton("🗺️ PETA LEVEL", color = Color(0xFF43A047), textColor = Color.White) {
+                    screen = Screen.MAP
+                }
+                BigButton("🛒 TOKO", color = Color(0xFFFB8C00), textColor = Color.White) {
+                    screen = Screen.SHOP
                 }
                 Text(
-                    "Musuh: ${villainName(selLevel)} ${villainEmoji(selLevel)}",
-                    color = Color(0xFFFFCDD2),
-                    fontSize = 18.sp
-                )
-                Text("🪙 Total koin: $totalCoins", color = Color(0xFFFFD54F))
-                BigButton("MAIN!") { start(selLevel) }
-                Text(
-                    "Swipe ⬅️ ➡️ pindah jalur\nSwipe ⬆️ lompat palang merah\nSwipe ⬇️ nunduk lewat palang kuning\nHindari mobil!",
+                    "Swipe ⬅️ ➡️ pindah jalur • ⬆️ lompat • ⬇️ nunduk",
                     color = Color(0xFFE0E0E0),
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     textAlign = TextAlign.Center
                 )
-                TextButton(onClick = {
-                    muted = !muted
-                    prefs.edit().putBoolean("muted", muted).apply()
-                }) {
+                TextButton(onClick = { toggleMute() }) {
                     Text(if (muted) "🔇 Suara mati" else "🔊 Suara nyala", color = Color.White)
                 }
             }
+
+            Screen.MAP -> LevelMap(
+                unlocked = unlocked,
+                coins = totalCoins,
+                starsOf = { prefs.getInt("stars_$it", 0) },
+                onPick = { start(it) },
+                onBack = { screen = Screen.MENU }
+            )
+
+            Screen.SHOP -> ShopScreen(
+                coins = totalCoins,
+                owned = owned,
+                equipped = costume,
+                puCount = puCount,
+                onBuyCostume = { i ->
+                    val c = costumes[i]
+                    if (!owned[i] && totalCoins >= c.price) {
+                        totalCoins -= c.price
+                        owned[i] = true
+                        costume = i
+                        demo.costume = i
+                        prefs.edit()
+                            .putInt("coins", totalCoins)
+                            .putBoolean("owned_$i", true)
+                            .putInt("costume", i)
+                            .apply()
+                        sfx("win")
+                    }
+                },
+                onEquip = { i ->
+                    costume = i
+                    demo.costume = i
+                    prefs.edit().putInt("costume", i).apply()
+                    sfx("coin")
+                },
+                onBuyPu = { p ->
+                    if (totalCoins >= p.price) {
+                        totalCoins -= p.price
+                        val n = (puCount[p.key] ?: 0) + 1
+                        puCount[p.key] = n
+                        prefs.edit().putInt("coins", totalCoins).putInt("pu_${p.key}", n).apply()
+                        sfx("coin")
+                    }
+                },
+                onBack = { screen = Screen.MENU }
+            )
 
             Screen.PAUSED -> Panel {
                 Text("⏸ PAUSE", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 BigButton("LANJUT") { screen = Screen.PLAYING }
-                TextButton(onClick = {
-                    muted = !muted
-                    prefs.edit().putBoolean("muted", muted).apply()
-                }) {
+                TextButton(onClick = { toggleMute() }) {
                     Text(if (muted) "🔇 Suara mati" else "🔊 Suara nyala", color = Color.White)
                 }
-                TextButton(onClick = { toMenu() }) { Text("Ke Menu", color = Color.White) }
+                TextButton(onClick = { screen = Screen.MENU }) { Text("Ke Menu", color = Color.White) }
             }
 
             Screen.WIN -> Panel {
                 Text("🎉 TERTANGKAP!", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD600))
+                Text("⭐".repeat(lastStars) + "☆".repeat(3 - lastStars), fontSize = 36.sp, color = Color(0xFFFFD600))
                 Text(
                     "${villainName(game.level)} ${villainEmoji(game.level)} berhasil ditangkap!",
                     color = Color.White,
@@ -1008,10 +1153,7 @@ fun HeroChaseApp() {
                 )
                 Text("🪙 +${game.coins} koin", color = Color(0xFFFFD54F), fontSize = 18.sp)
                 BigButton("LEVEL ${game.level + 1} ▶") { start(game.level + 1) }
-                TextButton(onClick = {
-                    selLevel = game.level + 1
-                    toMenu()
-                }) { Text("Ke Menu", color = Color.White) }
+                TextButton(onClick = { screen = Screen.MAP }) { Text("🗺️ Ke Peta", color = Color.White) }
             }
 
             Screen.LOSE -> Panel {
@@ -1022,7 +1164,7 @@ fun HeroChaseApp() {
                 )
                 Text("🪙 +${game.coins} koin", color = Color(0xFFFFD54F), fontSize = 18.sp)
                 BigButton("COBA LAGI") { start(game.level) }
-                TextButton(onClick = { toMenu() }) { Text("Ke Menu", color = Color.White) }
+                TextButton(onClick = { screen = Screen.MAP }) { Text("🗺️ Ke Peta", color = Color.White) }
             }
 
             Screen.PLAYING -> {}
@@ -1030,13 +1172,276 @@ fun HeroChaseApp() {
     }
 }
 
+// =====================================================================
+//  PETA LEVEL
+// =====================================================================
+
 @Composable
-fun Panel(content: @Composable ColumnScope.() -> Unit) {
+fun LevelMap(
+    unlocked: Int,
+    coins: Int,
+    starsOf: (Int) -> Int,
+    onPick: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    val total = max(15, ((unlocked + 4) / 5 + 1) * 5)
+    val rowH = 110.dp
+    val density = LocalDensity.current
+    val rowPx = with(density) { rowH.toPx() }
+    val scroll = rememberScrollState()
+
+    // Langsung scroll ke level yang lagi dimainin
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        val target = ((total - unlocked) * rowPx - rowPx * 2.5f).toInt()
+        scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF1B5E20), Color(0xFF7CB342))))
+    ) {
+        TopBar("🗺️ PETA LEVEL", coins, onBack)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            val wPx = constraints.maxWidth.toFloat()
+            fun center(lvl: Int) = Offset(
+                wPx / 2 + sin(lvl * 0.9f) * wPx * 0.28f,
+                (total - lvl) * rowPx + rowPx / 2
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowH * total)
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        // Semak & pohon hiasan
+                        for (i in 0 until total * 3) {
+                            val r = Random(i * 13 + 5)
+                            val p = Offset(r.nextFloat() * size.width, r.nextFloat() * size.height)
+                            drawCircle(Color(0x552E7D32), radius = 18f + r.nextFloat() * 34f, center = p)
+                        }
+                        // Jalan antar level
+                        for (lvl in 1 until total) {
+                            val done = lvl < unlocked
+                            drawLine(
+                                if (done) Color(0xFFFFD600) else Color(0x99FFFFFF),
+                                center(lvl), center(lvl + 1),
+                                strokeWidth = 16.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
+                    for (lvl in 1..total) {
+                        val c = center(lvl)
+                        val boss = villainType(lvl) == 2
+                        val nodeDp = if (boss) 74.dp else 60.dp
+                        val nodePx = with(density) { nodeDp.toPx() }
+                        val open = lvl <= unlocked
+                        val st = if (open) starsOf(lvl) else 0
+                        val bg = when {
+                            !open -> Color(0xFF757575)
+                            lvl == unlocked -> Color(0xFFFFD600)
+                            boss -> Color(0xFFD32F2F)
+                            else -> Color(0xFF1E88E5)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .offset { IntOffset((c.x - nodePx / 2).toInt(), (c.y - nodePx / 2).toInt()) }
+                                .width(nodeDp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(nodeDp)
+                                    .clip(CircleShape)
+                                    .background(bg)
+                                    .clickable(enabled = open) { onPick(lvl) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!open) {
+                                    Text("🔒", fontSize = 22.sp)
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (boss) Text("👹", fontSize = 20.sp)
+                                        Text(
+                                            "$lvl",
+                                            color = if (lvl == unlocked) Color.Black else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (boss) 16.sp else 22.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (st > 0) Text("⭐".repeat(st), fontSize = 12.sp)
+                        }
+                        // Penanda posisi pahlawan
+                        if (lvl == unlocked) {
+                            Text(
+                                "🦸",
+                                fontSize = 32.sp,
+                                modifier = Modifier.offset {
+                                    IntOffset((c.x + nodePx * 0.35f).toInt(), (c.y - nodePx * 1.1f).toInt())
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  TOKO
+// =====================================================================
+
+@Composable
+fun ShopScreen(
+    coins: Int,
+    owned: List<Boolean>,
+    equipped: Int,
+    puCount: Map<String, Int>,
+    onBuyCostume: (Int) -> Unit,
+    onEquip: (Int) -> Unit,
+    onBuyPu: (PowerUp) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF311B92), Color(0xFF1A237E))))
+    ) {
+        TopBar("🛒 TOKO", coins, onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("🦸 Kostum Pahlawan", color = Color(0xFFFFD600), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            costumes.forEachIndexed { i, c ->
+                ShopCard {
+                    Canvas(modifier = Modifier.size(56.dp)) { drawHeroPreview(c) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(c.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            if (owned[i]) "Udah punya" else "🪙 ${c.price}",
+                            color = if (owned[i]) Color(0xFFA5D6A7) else Color(0xFFFFD54F)
+                        )
+                    }
+                    when {
+                        equipped == i -> SmallButton("DIPAKAI", enabled = false) {}
+                        owned[i] -> SmallButton("PAKAI") { onEquip(i) }
+                        else -> SmallButton("BELI", enabled = coins >= c.price) { onBuyCostume(i) }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text("⚡ Power-up", color = Color(0xFFFFD600), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            Text(
+                "Otomatis kepake 1 tiap mulai level",
+                color = Color(0xFFBDBDBD),
+                fontSize = 13.sp
+            )
+            powerUps.forEach { p ->
+                ShopCard {
+                    Text(p.emoji, fontSize = 34.sp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(p.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(p.desc, color = Color(0xFFE0E0E0), fontSize = 13.sp)
+                        Text("Punya: ${puCount[p.key] ?: 0}", color = Color(0xFFFFD54F), fontSize = 13.sp)
+                    }
+                    SmallButton("🪙 ${p.price}", enabled = coins >= p.price) { onBuyPu(p) }
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  KOMPONEN KECIL
+// =====================================================================
+
+@Composable
+fun TopBar(title: String, coins: Int, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0x66000000))
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = onBack) { Text("◀ Kembali", color = Color.White) }
+        Text(
+            title,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            "🪙 $coins",
+            color = Color(0xFFFFD54F),
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(end = 12.dp)
+        )
+    }
+}
+
+@Composable
+fun ShopCard(content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+@Composable
+fun SmallButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Color(0xFFFFD600),
+            disabledContainerColor = Color(0x55FFFFFF)
+        )
+    ) {
+        Text(text, color = if (enabled) Color.Black else Color.White, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun Panel(
+    alignment: Alignment = Alignment.Center,
+    dim: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x88000000)),
-        contentAlignment = Alignment.Center
+            .background(if (dim) Color(0x88000000) else Color.Transparent),
+        contentAlignment = alignment
     ) {
         Column(
             modifier = Modifier
@@ -1051,14 +1456,19 @@ fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun BigButton(text: String, onClick: () -> Unit) {
+fun BigButton(
+    text: String,
+    color: Color = Color(0xFFFFD600),
+    textColor: Color = Color.Black,
+    onClick: () -> Unit
+) {
     Button(
         onClick = onClick,
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD600)),
+        colors = ButtonDefaults.buttonColors(containerColor = color),
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
     ) {
-        Text(text, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text(text, color = textColor, fontWeight = FontWeight.Bold, fontSize = 18.sp)
     }
 }
